@@ -17,13 +17,14 @@ HRESULT WINAPI MyPSStringFromPropertyKey(
     LPWSTR psz,
     UINT cch)
 {
+    if (!RawPSStringFromPropertyKey) return E_UNEXPECTED;
     HRESULT result = RawPSStringFromPropertyKey(pkey, psz, cch);
     if (SUCCEEDED(result))
     {
         if (pkey == PKEY_AppUserModel_ID)
         {
             // DebugLog(L"MyPSStringFromPropertyKey %s", psz);
-            return -1;
+            return E_FAIL;
         }
     }
     return result;

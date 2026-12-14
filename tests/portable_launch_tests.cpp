@@ -50,6 +50,14 @@ static BOOL WINAPI TestCloseHandle(HANDLE handle) {
 #undef CloseHandle
 #undef ExitProcess
 
+static_assert(FastCommandLineSwitch(LR"("C:\Program Files\vivaldi.exe" --foo "--type=gpu-process")", L"--type", true) == true);
+static_assert(FastCommandLineSwitch(L"app\t--type=", L"--type", true) == true);
+static_assert(FastCommandLineSwitch(L"app --type-extra --type=x", L"--type", false) == false);
+static_assert(FastCommandLineSwitch(L"app -- --type=renderer", L"--type", true) == false);
+static_assert(FastCommandLineSwitch(L"app \"--single-argument\" --type=renderer", L"--type", true) == false);
+static_assert(FastCommandLineSwitch(L"app \"file --type=renderer\" --other", L"--type", true) == false);
+static_assert(!FastCommandLineSwitch(L"app --ty\"pe\"=renderer", L"--type", true).has_value());
+
 std::wstring GetAppDir() { return app_directory; }
 void DebugLog(const wchar_t*, ...) {}
 std::wstring GetAbsolutePath(std::wstring_view path) { return std::filesystem::absolute(path).wstring(); }
@@ -89,7 +97,7 @@ static std::wstring ReadString(std::ifstream& file) {
 static void Record(const std::filesystem::path& report, int argc, wchar_t** argv) {
     wchar_t cwd[32768];
     Check(GetCurrentDirectoryW(32768, cwd) != 0, "child cwd");
-    std::ofstream file(report.wstring() + L".writing", std::ios::binary);
+    std::ofstream file(std::filesystem::path(report.wstring() + L".writing"), std::ios::binary);
     WriteString(file, std::to_wstring(GetCurrentProcessId()));
     WriteString(file, cwd);
     for (int i = 0; i < argc; ++i) WriteString(file, argv[i]);
@@ -169,6 +177,8 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         wchar_t temp[32768];
+        Check(HasCommandLineSwitch(L"app --ty\"pe\"=renderer", L"--type", true), "embedded quotes in child switch");
+        Check(!HasCommandLineSwitch(L"app \"file \\\" --type=renderer\"", L"--type", true), "escaped quote in filename");
         Check(GetTempPathW(32768, temp) != 0, "temp directory");
         cleanup = std::filesystem::path(temp) / (L"portable launch \u6d4b\u8bd5 " + std::to_wstring(GetCurrentProcessId()));
         std::filesystem::create_directories(cleanup / L"app directory");

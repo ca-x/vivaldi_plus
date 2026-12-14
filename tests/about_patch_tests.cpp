@@ -14,7 +14,8 @@
 #ifdef _WIN32
 static std::wstring fake_app;
 std::wstring GetAppDir() { return fake_app; }
-void DebugLog(const wchar_t*, ...) {}
+static unsigned debug_messages = 0;
+void DebugLog(const wchar_t*, ...) { ++debug_messages; }
 #endif
 
 namespace {
@@ -75,6 +76,16 @@ void IntegrationTests() {
     const auto disabled_time = std::filesystem::last_write_time(bundle);
     RemoveAboutPageEntry();
     Check(Read(bundle) == fixture && std::filesystem::last_write_time(bundle) == disabled_time, "Repeated disable must not rewrite files");
+    HANDLE locked = CreateFileW(bundle.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(locked != INVALID_HANDLE_VALUE && LockFile(locked, 0, 0, 1, 0), "Could not lock clean fixture");
+    const auto before = debug_messages;
+    RemoveAboutPageEntry();
+    CloseHandle(locked);
+    Check(debug_messages == before, "Unchanged clean bundle must not be scanned again");
+    Write(bundle, installed);
+    RemoveAboutPageEntry();
+    Check(Read(bundle) == fixture, "Changed bundle must be checked for a legacy entry");
     InitializeAboutPage(L"http://127.0.0.1:16877/settings.html");
     Check(std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator()) == 1, "Installer must not leave backups, metadata or temporary files");
     const auto old_backup = directory / L"bundle.js.vivaldi-plus-original";
@@ -96,6 +107,7 @@ void IntegrationTests() {
     Write(std::filesystem::path(fake_app) / L"vivaldi-plus-about-disabled", "");
     Check(!CanIntegrateAboutPage(), "Disabled integration must not start the settings service");
     InitializeAboutPage(L"http://127.0.0.1:16878/settings.html");
+    RemoveAboutPageEntry();
     Check(Read(bundle) == upgraded, "Existing disabled switch must be respected");
     std::filesystem::remove(std::filesystem::path(fake_app) / L"vivaldi-plus-about-disabled");
     Write(bundle, "unsupported UI");

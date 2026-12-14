@@ -4,6 +4,7 @@
 #include <lmaccess.h>
 #include "detours.h"
 #include "config.h"
+#include "portable_blob.h"
 
 // Anonymous namespace to prevent ODR violations if this header is included in multiple TUs
 namespace {
@@ -12,7 +13,8 @@ inline BOOL WINAPI FakeGetComputerName(
     _Out_ LPTSTR lpBuffer,
     _Inout_ LPDWORD lpnSize)
 {
-    return 0;
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
 }
 
 // Fixed: Use LPCWSTR instead of LPCTSTR for consistency with GetVolumeInformationW
@@ -38,14 +40,15 @@ inline BOOL WINAPI FakeGetVolumeInformation(
     _Out_opt_ LPWSTR lpFileSystemNameBuffer,
     _In_ DWORD nFileSystemNameSize)
 {
-    // Fixed: Check for null pointer before calling
     if (!RawGetVolumeInformationW)
     {
+        SetLastError(ERROR_PROC_NOT_FOUND);
         return FALSE;
     }
 
     if (lpVolumeSerialNumber != nullptr)
     {
+        SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
     else
@@ -65,10 +68,7 @@ inline BOOL WINAPI MyCryptProtectData(
     _In_ DWORD dwFlags,
     _Out_ DATA_BLOB *pDataOut)
 {
-    pDataOut->cbData = pDataIn->cbData;
-    pDataOut->pbData = (BYTE *)LocalAlloc(LMEM_FIXED, pDataOut->cbData);
-    memcpy(pDataOut->pbData, pDataIn->pbData, pDataOut->cbData);
-    return true;
+    return CopyPortableBlob(pDataIn, pDataOut);
 }
 
 typedef BOOL(WINAPI *pCryptProtectData)(
@@ -102,15 +102,17 @@ inline BOOL WINAPI MyCryptUnprotectData(
     _In_ DWORD dwFlags,
     _Out_ DATA_BLOB *pDataOut)
 {
-    if (RawCryptUnprotectData && RawCryptUnprotectData(pDataIn, ppszDataDescr, pOptionalEntropy, pvReserved, pPromptStruct, dwFlags, pDataOut))
+    if (!ValidPortableBlob(pDataIn, pDataOut)) return FALSE;
+    if (!RawCryptUnprotectData) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    if (RawCryptUnprotectData(pDataIn, ppszDataDescr, pOptionalEntropy, pvReserved, pPromptStruct, dwFlags, pDataOut))
     {
         return true;
     }
 
-    pDataOut->cbData = pDataIn->cbData;
-    pDataOut->pbData = (BYTE *)LocalAlloc(LMEM_FIXED, pDataOut->cbData);
-    memcpy(pDataOut->pbData, pDataIn->pbData, pDataOut->cbData);
-    return true;
+    // Preserve Windows errors for encrypted data. Older portable profiles use unmarked bytes.
+    if (IsDpapiBlob(*pDataIn)) return FALSE;
+    if (ppszDataDescr) *ppszDataDescr = nullptr;
+    return CopyPortableBlob(pDataIn, pDataOut);
 }
 
 typedef BOOL(WINAPI *pLogonUserW)(
@@ -131,9 +133,10 @@ inline BOOL WINAPI MyLogonUserW(
     DWORD dwLogonProvider,
     PHANDLE phToken)
 {
+    if (!RawLogonUserW) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     BOOL ret = RawLogonUserW(lpszUsername, lpszDomain, lpszPassword, dwLogonType, dwLogonProvider, phToken);
 
-    SetLastError(ERROR_ACCOUNT_RESTRICTION);
+    if (!ret) SetLastError(ERROR_ACCOUNT_RESTRICTION);
     return ret;
 }
 
@@ -144,7 +147,8 @@ inline pIsOS RawIsOS = nullptr;
 inline BOOL WINAPI MyIsOS(
     DWORD dwOS)
 {
-    DWORD ret = RawIsOS(dwOS);
+    if (!RawIsOS) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    BOOL ret = RawIsOS(dwOS);
     if (dwOS == OS_DOMAINMEMBER)
     {
         return false;
@@ -167,26 +171,11 @@ inline NET_API_STATUS WINAPI MyNetUserGetInfo(
     DWORD level,
     LPBYTE *bufptr)
 {
-    // DebugLog(L"MyNetUserGetInfo %s", username);
-
-    NET_API_STATUS ret = RawNetUserGetInfo(servername, username, level, bufptr);
-    if (level == 1 && ret == 0)
-    {
-        LPUSER_INFO_1 user_info = (LPUSER_INFO_1)*bufptr;
-        // DebugLog(L"user_info %d %s", user_info->usri1_password_age, user_info->usri1_name);
-        user_info->usri1_password_age = 0;
-        // DebugLog(L"user_info %d", user_info->usri1_password_age);
-
-        // DebugLog(L"User account name: %s\n", user_info->usri1_name);
-        // DebugLog(L"Password: %s\n", user_info->usri1_password);
-        // DebugLog(L"Password age (seconds): %d\n", user_info->usri1_password_age);
-        // DebugLog(L"Privilege level: %d\n", user_info->usri1_priv);
-        // DebugLog(L"Home directory: %s\n", user_info->usri1_home_dir);
-        // DebugLog(L"User comment: %s\n", user_info->usri1_comment);
-        // DebugLog(L"Flags (in hex): %x\n", user_info->usri1_flags);
-        // DebugLog(L"Script path: %s\n", user_info->usri1_script_path);
-    }
-
+    if (!RawNetUserGetInfo) return ERROR_PROC_NOT_FOUND;
+    if (!bufptr) return ERROR_INVALID_PARAMETER;
+    const auto ret = RawNetUserGetInfo(servername, username, level, bufptr);
+    if (level == 1 && ret == 0 && *bufptr)
+        reinterpret_cast<LPUSER_INFO_1>(*bufptr)->usri1_password_age = 0;
     return ret;
 }
 
@@ -215,7 +204,8 @@ inline BOOL WINAPI MyUpdateProcThreadAttribute(
     __out_bcount_opt(cbSize) PVOID lpPreviousValue,
     __in_opt PSIZE_T lpReturnSize)
 {
-    if (Attribute == PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY && cbSize >= sizeof(DWORD64))
+    if (!RawUpdateProcThreadAttribute) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    if (Attribute == PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY && lpValue && cbSize >= sizeof(DWORD64))
     {
         // https://source.chromium.org/chromium/chromium/src/+/main:sandbox/win/src/process_mitigations.cc;l=362;drc=4c2fec5f6699ffeefd93137d2bf8c03504c6664c
         PDWORD64 policy_value_1 = &((PDWORD64)lpValue)[0];

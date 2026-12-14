@@ -17,14 +17,14 @@ if is_mode("release") then
     add_cxflags("/Gy", "/fp:precise")
     add_ldflags("/DYNAMICBASE", "/LTCG")
     if not is_arch("arm64") then
-        add_requires("vc-ltl5")
+        add_requires("vc-ltl5 5.3.1")
     end
 end
 
 add_cxflags("/utf-8")
 
-add_links("gdiplus", "kernel32", "user32", "gdi32", "winspool", "comdlg32")
-add_links("advapi32", "shell32", "ole32", "oleaut32", "uuid", "odbc32", "odbccp32")
+add_links("kernel32", "user32", "gdi32")
+add_links("advapi32", "shell32", "ole32", "oleaut32", "uuid")
 
 target("detours")
     set_kind("static")

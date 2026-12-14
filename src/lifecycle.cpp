@@ -28,6 +28,12 @@ struct Context {
     LifecycleParticipant self{};
     std::atomic<bool> joining{false};
     std::atomic<bool> exiting{false};
+
+    ~Context() {
+        if (shared) UnmapViewOfFile(shared);
+        if (mapping) CloseHandle(mapping);
+        if (mutex) CloseHandle(mutex);
+    }
 };
 std::atomic<bool> initialized{false};
 std::atomic<Context*> context{nullptr};
@@ -51,13 +57,6 @@ std::wstring ObjectName(const std::wstring& directory) {
     swprintf_s(name, L"Local\\VivaldiPlusLifecycle-v1-%016llx", static_cast<unsigned long long>(hash));
     return name;
 }
-void CloseState(Context& state) {
-    if (state.shared) UnmapViewOfFile(state.shared);
-    if (state.mapping) CloseHandle(state.mapping);
-    if (state.mutex) CloseHandle(state.mutex);
-    state.shared = nullptr;
-    state.mapping = state.mutex = nullptr;
-}
 bool OpenState(Context& state) {
     const auto name = ObjectName(state.appDir);
     state.mutex = CreateMutexW(nullptr, FALSE, (name + L"-mutex").c_str());
@@ -65,14 +64,13 @@ bool OpenState(Context& state) {
         OutputDebugStringW(L"[vivaldi++] Lifecycle mutex creation failed.\n");
         return false;
     }
-    if (!Lock(state.mutex)) { CloseState(state); return false; }
+    if (!Lock(state.mutex)) return false;
     state.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
                                      sizeof(LifecycleSharedState), (name + L"-state").c_str());
     if (state.mapping) state.shared = static_cast<LifecycleSharedState*>(MapViewOfFile(state.mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LifecycleSharedState)));
     if (!state.shared) OutputDebugStringW(L"[vivaldi++] Lifecycle shared state creation failed.\n");
     ReleaseMutex(state.mutex);
-    if (!state.shared) { CloseState(state); return false; }
-    return true;
+    return state.shared != nullptr;
 }
 void Join(Context& state) {
     if (!Lock(state.mutex)) return;
@@ -143,8 +141,8 @@ void InitializeLifecycle(const LifecycleOptions& options) {
         OutputDebugStringW(L"[vivaldi++] Lifecycle process identification failed.\n");
         return;
     }
+    if (!OpenState(*state)) return;
     if (DetourTransactionBegin() != NO_ERROR) {
-        context.store(nullptr);
         OutputDebugStringW(L"[vivaldi++] Lifecycle hook transaction could not begin.\n");
         return;
     }
@@ -152,16 +150,13 @@ void InitializeLifecycle(const LifecycleOptions& options) {
     if (result == NO_ERROR) result = DetourAttach(reinterpret_cast<PVOID*>(&originalExitProcess), reinterpret_cast<PVOID>(LifecycleExitProcess));
     if (result != NO_ERROR) {
         DetourTransactionAbort();
-        context.store(nullptr);
         OutputDebugStringW(L"[vivaldi++] Lifecycle exit hook attachment failed.\n");
         return;
     }
     if (DetourTransactionCommit() != NO_ERROR) {
-        context.store(nullptr);
         OutputDebugStringW(L"[vivaldi++] Lifecycle exit hook transaction failed.\n");
         return;
     }
-    if (!OpenState(*state)) return;
     owned.release();
     context.store(state);
     // The process owns this context until ExitProcess; no DLL-detach waits.

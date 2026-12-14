@@ -3,27 +3,14 @@
 #include <iostream>
 #include <stdexcept>
 #include "../src/portable.h"
+#include "../src/portable_blob.h"
 
 static std::wstring test_directory;
 std::wstring GetAppDir() { return test_directory; }
-void DebugLog(const wchar_t*, ...) {}
-std::wstring GetAbsolutePath(std::wstring_view path) {
-    return std::filesystem::absolute(std::filesystem::path(path)).wstring();
-}
-std::wstring ExpandEnvironmentPath(std::wstring_view path) {
-    std::wstring input(path);
-    DWORD size = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
-    std::wstring output(size, L'\0');
-    ExpandEnvironmentStringsW(input.c_str(), output.data(), size);
-    if (!output.empty()) output.pop_back();
-    return output;
-}
-void ReplaceStringInPlace(std::wstring& text, std::wstring_view from, std::wstring_view to) {
-    size_t at = 0;
-    while ((at = text.find(from, at)) != std::wstring::npos) {
-        text.replace(at, from.size(), to); at += to.size();
-    }
-}
+// Keep the isolated INI directory while exercising the production path helpers.
+#define GetAppDir GetExecutableDirectory
+#include "../src/utils.cpp"
+#undef GetAppDir
 void Check(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -36,12 +23,32 @@ bool Contains(const std::vector<std::wstring>& args, const std::wstring& value) 
 }
 
 int wmain(int argc, wchar_t** argv) {
+    DATA_BLOB empty{}, invalid{1, nullptr}, output{};
+    Check(!CopyPortableBlob(nullptr, &output) && GetLastError() == ERROR_INVALID_PARAMETER, "Null input");
+    Check(!CopyPortableBlob(&empty, nullptr) && !CopyPortableBlob(&invalid, &output), "Invalid blob");
+    Check(CopyPortableBlob(&empty, &output) && !output.cbData && output.pbData, "Empty blob");
+    LocalFree(output.pbData);
+    BYTE bytes[] = {1, 0, 2};
+    DATA_BLOB input{sizeof(bytes), bytes};
+    Check(CopyPortableBlob(&input, &output) && output.pbData != bytes &&
+          output.cbData == sizeof(bytes) && !memcmp(output.pbData, bytes, sizeof(bytes)), "Legacy blob");
+    LocalFree(output.pbData);
+    BYTE header[] = {1,0,0,0,0xd0,0x8c,0x9d,0xdf,1,0x15,0xd1,0x11,0x8c,0x7a,0,0xc0,0x4f,0xc2,0x97,0xeb};
+    DATA_BLOB encrypted{sizeof(header), header};
+    Check(IsDpapiBlob(encrypted) && !IsDpapiBlob(input), "DPAPI provider detection");
     wchar_t temp[MAX_PATH];
     Check(GetTempPathW(MAX_PATH, temp) != 0, "GetTempPathW failed");
     test_directory = std::wstring(temp) + L"vivaldi-plus-native-" + std::to_wstring(GetCurrentProcessId());
     std::filesystem::create_directory(test_directory);
     const auto cleanup = [] { std::filesystem::remove_all(test_directory); };
     try {
+        Check(GetAbsolutePath(std::wstring_view(L"folder-extra").substr(0, 6)) == GetAbsolutePath(L"folder"),
+              "Absolute path must respect the view boundary");
+        Check(ExpandEnvironmentPath(std::wstring_view(L"%WINDIR%-extra").substr(0, 8)) == ExpandEnvironmentPath(L"%WINDIR%"),
+              "Environment expansion must respect the view boundary");
+        const std::wstring longPath = L"C:\\" + std::wstring(180, L'a') + L"\\" + std::wstring(180, L'b');
+        Check(GetAbsolutePath(longPath) == longPath, "Long absolute paths must not be truncated");
+        Check(ExpandEnvironmentPath(longPath) == longPath, "Long expanded paths must not be truncated");
         const std::wstring scenario = argc > 1 ? argv[1] : L"missing";
         const std::wstring ini = test_directory + L"\\config.ini";
         if (scenario == L"empty") {

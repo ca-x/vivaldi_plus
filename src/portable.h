@@ -9,6 +9,7 @@
 #include <vector>
 #include <utility>
 #include <iterator>
+#include <optional>
 
 #include "config.h"
 #include "utils.h"
@@ -200,15 +201,59 @@ std::pair<std::vector<std::wstring>, std::vector<std::wstring>> SeparateSentinel
     return {std::move(args), std::move(trailing_args)};
 }
 
+constexpr bool MatchesSwitch(std::wstring_view arg, std::wstring_view flag, bool allow_value)
+{
+    return arg == flag || (allow_value && arg.size() > flag.size() &&
+        arg.starts_with(flag) && arg[flag.size()] == L'=');
+}
+
+// Chromium normally passes plain or fully quoted tokens. Leave mixed quoting
+// and escaped quotes to the Windows parser instead of approximating its rules.
+constexpr std::optional<bool> FastCommandLineSwitch(std::wstring_view line, std::wstring_view flag, bool allow_value)
+{
+    constexpr std::wstring_view separators = L" \t";
+    if (line.empty() || separators.find(line.front()) != std::wstring_view::npos) return std::nullopt;
+    bool executable = true;
+    while (!line.empty())
+    {
+        std::wstring_view arg;
+        if (line.front() == L'"')
+        {
+            const auto end = line.find(L'"', 1);
+            if (end == line.npos || line[end - 1] == L'\\') return std::nullopt;
+            arg = line.substr(1, end - 1);
+            line.remove_prefix(end + 1);
+            if (!line.empty() && separators.find(line.front()) == line.npos) return std::nullopt;
+        }
+        else
+        {
+            arg = line.substr(0, line.find_first_of(separators));
+            if (arg.find_first_of(L"\"\r\n") != arg.npos) return std::nullopt;
+            line.remove_prefix(arg.size());
+        }
+
+        if (!executable)
+        {
+            if (arg == L"--" || arg == L"--single-argument") return false;
+            if (MatchesSwitch(arg, flag, allow_value)) return true;
+        }
+        executable = false;
+        const auto next = line.find_first_not_of(separators);
+        if (next == line.npos) break;
+        line.remove_prefix(next);
+    }
+    return false;
+}
+
 bool HasCommandLineSwitch(std::wstring_view command_line, std::wstring_view flag, bool allow_value = false)
 {
+    if (const auto result = FastCommandLineSwitch(command_line, flag, allow_value)) return *result;
+
     const auto [prefix, suffix] = SplitSingleArgumentSwitch(std::wstring(command_line));
     for (const auto& arg : ParseCommandLineArgs(prefix))
     {
         if (arg == L"--") break;
-        if (arg == flag || (allow_value && arg.size() > flag.size() &&
-            arg.compare(0, flag.size(), flag) == 0 && arg[flag.size()] == L'='))
-            return true;
+        if (MatchesSwitch(arg, flag, allow_value)) return true;
     }
     return false;
 }
