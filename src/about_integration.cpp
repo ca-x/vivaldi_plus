@@ -90,15 +90,46 @@ bool ScanMarker(HANDLE file, DWORD remaining, std::string_view marker, bool& fou
     return true;
 }
 
+std::wstring TempPath(const std::wstring& bundle);
+bool WriteCandidate(const std::wstring& path, std::string_view bytes);
+
+// Cache only negative scans. A missing cache (including legacy installations)
+// or any change in bundle identity, size or write time requires a fresh scan.
+std::string CleanStamp(const BY_HANDLE_FILE_INFORMATION& info, std::string_view marker) {
+    return std::string(marker) + " " + std::to_string(info.dwVolumeSerialNumber) + " " +
+        std::to_string(info.nFileIndexHigh) + " " + std::to_string(info.nFileIndexLow) + " " +
+        std::to_string(info.nFileSizeLow) + " " + std::to_string(info.ftLastWriteTime.dwHighDateTime) +
+        " " + std::to_string(info.ftLastWriteTime.dwLowDateTime);
+}
+
+bool MatchesStamp(const std::wstring& path, const std::string& stamp) {
+    const ReadFileHandle file(path);
+    LARGE_INTEGER size = {};
+    if (file.handle == INVALID_HANDLE_VALUE || !GetFileSizeEx(file.handle, &size) ||
+        size.QuadPart != static_cast<LONGLONG>(stamp.size())) return false;
+    std::string bytes(stamp.size(), '\0');
+    return ReadExact(file.handle, bytes.data(), static_cast<DWORD>(bytes.size())) && bytes == stamp;
+}
+
 bool ReadBundle(const std::wstring& path, std::string& bytes, BY_HANDLE_FILE_INFORMATION& info,
     std::string_view required_marker = {}) {
     const ReadFileHandle file(path);
     if (file.handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file.handle, &info) ||
         info.nFileSizeHigh != 0 || info.nFileSizeLow > kMaxBundleSize) return false;
     if (!required_marker.empty()) {
+        const auto cache = GetAppDir() + L"\\vivaldi-plus-about-clean-v1.cache";
+        const auto stamp = CleanStamp(info, required_marker);
+        if (MatchesStamp(cache, stamp)) { bytes.clear(); return true; }
         bool found = false;
         if (!ScanMarker(file.handle, info.nFileSizeLow, required_marker, found)) return false;
-        if (!found) { bytes.clear(); return true; }
+        if (!found) {
+            const auto temp = TempPath(cache);
+            if (!temp.empty() && WriteCandidate(temp, stamp) &&
+                !MoveFileExW(temp.c_str(), cache.c_str(), MOVEFILE_REPLACE_EXISTING))
+                DeleteFileW(temp.c_str());
+            bytes.clear();
+            return true;
+        }
         if (!SetFilePointerEx(file.handle, LARGE_INTEGER{}, nullptr, FILE_BEGIN)) return false;
     }
     bytes.resize(info.nFileSizeLow);
@@ -178,7 +209,7 @@ bool CanIntegrateAboutPage() {
 }
 
 static void UpdateAboutPage(const std::wstring& settings_url, bool enabled) {
-    if (enabled && (settings_url.empty() || IntegrationDisabled())) return;
+    if (IntegrationDisabled() || (enabled && settings_url.empty())) return;
     const auto bundle = LatestBundle();
     if (bundle.empty()) return;
     std::string source;

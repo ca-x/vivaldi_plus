@@ -1,4 +1,5 @@
 #include "utils.h"
+#include <filesystem>
 
 // String formatting utilities
 std::wstring Format(const wchar_t *format, va_list args)
@@ -121,13 +122,19 @@ uint8_t *SearchModuleRaw2(HMODULE module, const uint8_t *sub, int m)
 std::wstring GetAppDir()
 {
     static const std::wstring cached_path = []() {
-        wchar_t path[MAX_PATH];
-        if (::GetModuleFileNameW(nullptr, path, MAX_PATH))
+        std::wstring path(MAX_PATH, L'\0');
+        for (;;)
         {
-            ::PathRemoveFileSpecW(path);
-            return std::wstring(path);
+            const auto length = ::GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            if (!length)
+                return std::wstring();
+            if (length < path.size())
+            {
+                path.resize(length);
+                return std::filesystem::path(path).parent_path().wstring();
+            }
+            path.resize(path.size() * 2);
         }
-        return std::wstring();
     }();
     return cached_path;
 }
@@ -152,11 +159,20 @@ std::wstring GetAbsolutePath(std::wstring_view path)
     if (path.empty())
         return L"";
 
-    wchar_t buffer[MAX_PATH];
-    if (!::GetFullPathNameW(path.data(), MAX_PATH, buffer, nullptr))
-        return std::wstring(path);  // Return original on failure
-
-    return buffer;
+    const std::wstring input(path);
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;)
+    {
+        const DWORD length = ::GetFullPathNameW(input.c_str(), static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
+        if (!length)
+            return input;
+        if (length < buffer.size())
+        {
+            buffer.resize(length);
+            return buffer;
+        }
+        buffer.resize(length + 1);
+    }
 }
 
 // Expand environment variables in path (e.g., %WINDIR%)
@@ -165,24 +181,20 @@ std::wstring ExpandEnvironmentPath(std::wstring_view path)
     if (path.empty())
         return L"";
 
-    // First try with reasonable buffer
-    std::vector<wchar_t> buffer(MAX_PATH);
-    DWORD result = ::ExpandEnvironmentStringsW(path.data(), &buffer[0], (DWORD)buffer.size());
-
-    if (result == 0)
-        return std::wstring(path);  // Error, return original
-
-    if (result > buffer.size())
+    const std::wstring input(path);
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;)
     {
-        // Buffer too small, resize and try again
-        buffer.resize(result);
-        result = ::ExpandEnvironmentStringsW(path.data(), &buffer[0], (DWORD)buffer.size());
-        if (result == 0)
-            return std::wstring(path);
+        const DWORD length = ::ExpandEnvironmentStringsW(input.c_str(), buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (!length)
+            return input;
+        if (length <= buffer.size())
+        {
+            buffer.resize(length - 1);  // Includes the null terminator.
+            return buffer;
+        }
+        buffer.resize(length);
     }
-
-    // result includes null terminator, so subtract 1
-    return std::wstring(&buffer[0], result - 1);
 }
 
 // Replace all occurrences of 'search' with 'replace' in string (wide char version)

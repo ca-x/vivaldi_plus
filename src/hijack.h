@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <intrin.h>
 #include <stdint.h>
+#include <string>
 
 namespace hijack
 {
@@ -100,14 +101,18 @@ inline void LoadVersion(HINSTANCE hModule)
     WORD *pNameOrdinals = (WORD *)(pImageBase + pimExD->AddressOfNameOrdinals);
 
     // Load real system version.dll
-    wchar_t szSysDirectory[MAX_PATH + 1];
-    GetSystemDirectory(szSysDirectory, MAX_PATH);
-
-    wchar_t szDLLPath[MAX_PATH + 1];
-    lstrcpy(szDLLPath, szSysDirectory);
-    lstrcat(szDLLPath, TEXT("\\version.dll"));
-
-    HINSTANCE module = LoadLibrary(szDLLPath);
+    std::wstring path(MAX_PATH, L'\0');
+    UINT length = GetSystemDirectoryW(path.data(), static_cast<UINT>(path.size()));
+    if (length >= path.size())
+    {
+        path.resize(length);
+        length = GetSystemDirectoryW(path.data(), static_cast<UINT>(path.size()));
+    }
+    if (!length || length >= path.size())
+        return;
+    path.resize(length);
+    path += L"\\version.dll";
+    HINSTANCE module = LoadLibraryW(path.c_str());
     if (!module)
         return;
 

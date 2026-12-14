@@ -14,8 +14,8 @@ jobs:
   release-assets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Verify public release asset contract
@@ -24,10 +24,10 @@ jobs:
   tests:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - uses: ilammy/msvc-dev-cmd@v1
@@ -49,7 +49,7 @@ jobs:
         run: |
           ./tests/build-lifecycle-host.ps1
           node --test tests/lifecycle.test.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: verified-lifecycle-host
           path: build/lifecycle-host/*.exe
@@ -63,11 +63,11 @@ jobs:
         run: |
           $env:VIVALDI_PLUS_WEB_HOST = (Resolve-Path ./build/test-host/web_host.exe).Path
           node --test tests/backend.test.mjs tests/service.test.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: verified-web-test-host
           path: build/test-host/web_host.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: verified-native-tools
           path: build/test-tools/*.exe
@@ -79,7 +79,7 @@ jobs:
         arch: [x86, x64, arm64]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -87,7 +87,7 @@ jobs:
         run: xmake f -a ${{ matrix.arch }} -m release -y
       - name: Build embedded settings DLL
         run: xmake -y
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: verified-windows-${{ matrix.arch }}
           path: build/release/${{ matrix.arch }}/version.dll

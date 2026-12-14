@@ -25,13 +25,13 @@ jobs:
 
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: "true"
 
       - name: setup VC-LTL
         working-directory: ${{env.GITHUB_WORKSPACE}}
-        run: nuget install VC-LTL
+        run: nuget install VC-LTL -Version 5.3.1
 
       - name: setup xmake
         uses: xmake-io/github-action-setup-xmake@v1
@@ -50,7 +50,7 @@ jobs:
           cp config.ini.example.zh-CN package/
 
       - name: upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: package/
@@ -63,10 +63,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist/
 
@@ -92,7 +92,7 @@ jobs:
           test "${#actual[@]}" -eq "${#expected[@]}"
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           draft: false
@@ -102,10 +102,12 @@ jobs:
           body: |
             ## Vivaldi++ ${{ github.ref_name }}
 
-            - With WebUI off, startup checks for old About entries in 32 KiB chunks. Resource replacement also uses a bounded verification buffer.
-            - Boss-key audio changes and delayed restoration now run in order on a single worker, avoiding hangs when toggled rapidly.
-            - Updated Microsoft Detours to upstream commit `1dbd4ea`.
-            - Future Detours updates merge automatically after verification passes.
+            - Thanks to the audit in #103, startup skips unchanged, previously checked About resources with WebUI off. The disable marker now pauses cleanup too.
+            - Common child-process arguments are checked without allocations. Complex quoting still uses Windows parsing.
+            - Hardened portable data handling, path expansion and startup failure cleanup. Recognized Windows DPAPI blobs now preserve decryption failures.
+            - Updated Microsoft Detours to `8ec4770`, pinned VC-LTL 5.3.1 and updated GitHub Actions.
+
+            针对 #103，关闭网页设置后会缓存无入口资源的检查结果，减少重复读盘。优化子进程参数识别，修复便携数据、路径处理和初始化失败时的异常。同步更新 Detours、VC-LTL 和构建工作流。
 
             - Native portable mode, startup arguments and boss key for Vivaldi and Chrome.
             - Portable relaunch now uses CreateProcessW with explicit paths, safe quoting and no inherited handles.
@@ -117,7 +119,7 @@ jobs:
             - To enable it, set `[general] webui=1` in `config.ini` and fully restart every browser instance.
             - About entry: Vivaldi `vivaldi:about`; Chrome `chrome://settings/help`.
             - Multiple instances of the same installation share one service and retain the same port during takeover.
-            - Disabling WebUI removes its about entry. Repeated startup does not rewrite unchanged resources.
+            - To remove an existing entry, remove `vivaldi-plus-about-disabled` and restart with WebUI off.
 
             ### Packages
             Vivaldi: `windows_x64.zip`, `windows_x86.zip`, `windows_arm64.zip` (stable updater filenames).

@@ -290,8 +290,11 @@ bool BecomeOwner()
     return true;
 }
 
-DWORD WINAPI GuardService(void*)
+DWORD WINAPI GuardService(void* parameter)
 {
+    // Only publish a view after its owner thread has started. Concurrent URL
+    // readers may retain it for the rest of the process lifetime.
+    sharedService.store(static_cast<SharedService*>(parameter), std::memory_order_release);
     bool startup = true;
     for (;;) {
         const HANDLE startupWait[] = {installationMutex, serviceReady};
@@ -342,26 +345,19 @@ void InitializeWebSettings(WebSettingsReady on_ready)
     auto state = serviceMapping ? static_cast<SharedService*>(MapViewOfFile(serviceMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedService))) : nullptr;
     initialAttempt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     serviceReady = CreateEventW(nullptr, TRUE, FALSE, (name + L"-Ready").c_str());
-    if (!state || !initialAttempt || !serviceReady) {
+    HANDLE thread = nullptr;
+    if (state && initialAttempt && serviceReady) {
+        configPath = app + L"\\config.ini";
+        onServiceReady = on_ready;
+        thread = CreateThread(nullptr, 0, GuardService, state, 0, nullptr);
+    }
+    if (!thread) {
         if (state) UnmapViewOfFile(state);
         if (serviceMapping) CloseHandle(serviceMapping);
         if (initialAttempt) CloseHandle(initialAttempt);
         if (serviceReady) CloseHandle(serviceReady);
         CloseHandle(installationMutex);
         installationMutex = serviceMapping = initialAttempt = serviceReady = nullptr;
-        return;
-    }
-    configPath = app + L"\\config.ini";
-    onServiceReady = on_ready;
-    sharedService.store(state, std::memory_order_release);
-    HANDLE thread = CreateThread(nullptr, 0, GuardService, nullptr, 0, nullptr);
-    if (!thread) {
-        // Keep the published view mapped for any concurrent URL getter. It can
-        // still describe a service owned by another process of this installation.
-        CloseHandle(initialAttempt);
-        CloseHandle(serviceReady);
-        CloseHandle(installationMutex);
-        installationMutex = initialAttempt = serviceReady = nullptr;
         return;
     }
     CloseHandle(thread);
